@@ -91,6 +91,10 @@ node src/server.ts \
 
 Open `http://127.0.0.1:4317/` in your browser.
 
+- **Fit all** centers the entire DAG after panning or zooming, without clearing the search or filters.
+- **Focus active** takes you to active work in the selected goal, or the first goal with active work in plan order. It centers the active task when expanded (unless you selected the active goal itself), and the containing goal when compact. The button is disabled when nothing is active.
+- **Focus live** keeps the wider overview of active, verifying, verified, and ready goals with their neighbors.
+
 To run detached in the background:
 
 ```bash

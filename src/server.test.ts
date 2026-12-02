@@ -95,6 +95,11 @@ describe("HTTP + SSE server integration", () => {
       assert.equal(jsRes.status, 200);
       const clientJs = await jsRes.text();
       assert.ok(clientJs.includes("EventSource"));
+      const viewportRes = await fetch(`${base}/viewport.js`);
+      assert.equal(viewportRes.status, 200);
+      assert.match(viewportRes.headers.get("content-type")!, /^text\/javascript/);
+      const module = await import(`data:text/javascript,${encodeURIComponent(await viewportRes.text())}`);
+      assert.equal(typeof module.fitView, "function");
 
       // /api/state returns validated sample state with zero problems and no repo metadata.
       const stateRes = await fetch(`${base}/api/state`);

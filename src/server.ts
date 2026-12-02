@@ -235,10 +235,13 @@ export async function createAppServer(config: ServerConfig): Promise<AppInstance
         case "/style.css":
           return send("text/css; charset=utf-8", await readFile(join(here, "style.css"), "utf8"));
         case "/client.js":
+        case "/viewport.js": {
+          const file = url.pathname === "/client.js" ? "client.ts" : "viewport.ts";
           return send(
             "text/javascript; charset=utf-8",
-            stripTypeScriptTypes(await readFile(join(here, "client.ts"), "utf8")),
+            stripTypeScriptTypes(await readFile(join(here, file), "utf8")),
           );
+        }
         case "/api/events":
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
           res.write("retry: 2000\n\n");

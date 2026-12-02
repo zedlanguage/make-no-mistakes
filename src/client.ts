@@ -4,6 +4,8 @@
 // bold macro edges and arrowheads, hover/click transitive dependency cones,
 // search/filters, and an interactive Inspector + Live Queue sidebar.
 
+import { activeTarget, type Bounds, fitView, MIN_ZOOM, zoomView } from "./viewport.js";
+
 type NodeState = "unstarted" | "active" | "verifying" | "verified" | "done" | "waiting" | "blocked";
 interface SubNode {
   parent: string; id: string; title: string; cleanTitle: string; short: string;
@@ -228,7 +230,8 @@ let drawnKey = "";
 let layoutNote = "";
 let positions = new Map<string, BoxRect>();
 let extent = { w: 1, h: 1 };
-const view = { x: 0, y: 0, k: 1 };
+let view = { x: 0, y: 0, k: 1 };
+let minZoom = MIN_ZOOM;
 let placed = false;
 const cards = new Map<string, HTMLElement>();
 const filledFrom = new Map<string, string>();
@@ -238,25 +241,38 @@ function applyView(): void {
   world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`;
 }
 
-function fit(ids?: string[], maxZoom = 1.15): void {
+function frame(bounds: Bounds, maxZoom?: number): void {
+  const next = fitView(bounds, stage.getBoundingClientRect(), maxZoom);
+  if (next) {
+    view = next;
+    // A huge graph can fit below the normal wheel floor. Keep that overview reachable.
+    minZoom = Math.min(MIN_ZOOM, next.k);
+    applyView();
+  }
+}
+
+function fit(ids?: string[], maxZoom?: number): void {
   const isAll = !ids || ids.length === 0;
-  const list = isAll ? [...positions.keys()] : ids;
-  const boxes = list.flatMap((id) => {
-    const p = positions.get(id);
-    return p ? [p] : [];
-  });
-  if (boxes.length === 0) return;
-  let x0 = Math.min(...boxes.map((b) => b.x - b.w / 2));
-  let x1 = Math.max(...boxes.map((b) => b.x + b.w / 2));
-  let y0 = Math.min(...boxes.map((b) => b.y - b.h / 2));
-  let y1 = Math.max(...boxes.map((b) => b.y + b.h / 2));
+  const list = isAll ? positions.keys() : ids;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const id of list) {
+    const b = positions.get(id);
+    if (!b) continue;
+    x0 = Math.min(x0, b.x - b.w / 2);
+    x1 = Math.max(x1, b.x + b.w / 2);
+    y0 = Math.min(y0, b.y - b.h / 2);
+    y1 = Math.max(y1, b.y + b.h / 2);
+  }
+  if (x0 === Infinity) return;
   if (isAll && extent.w > 0 && extent.h > 0) {
-    x0 = Math.min(x0, 0);
-    x1 = Math.max(x1, extent.w);
-    y0 = Math.min(y0, 0);
-    y1 = Math.max(y1, extent.h);
-  } else if (lastLayout?.bands && current) {
-    const rings = new Set(list.map((id) => nodeById.get(id)?.ring).filter(Boolean));
+    // Ring labels and paths can extend beyond the layout's nominal SVG viewport.
+    const ink = svg.getBBox();
+    x0 = Math.min(x0, 0, ink.x);
+    x1 = Math.max(x1, extent.w, ink.x + ink.width);
+    y0 = Math.min(y0, 0, ink.y);
+    y1 = Math.max(y1, extent.h, ink.y + ink.height);
+  } else if (ids && lastLayout?.bands && current) {
+    const rings = new Set(ids.map((id) => nodeById.get(id)?.ring).filter(Boolean));
     for (const band of lastLayout.bands) {
       if (rings.has(band.id)) {
         y0 = Math.min(y0, band.y);
@@ -264,23 +280,11 @@ function fit(ids?: string[], maxZoom = 1.15): void {
       }
     }
   }
-  const r = stage.getBoundingClientRect();
-  const pad = 28;
-  view.k = Math.min(
-    maxZoom,
-    (r.width - pad * 2) / Math.max(1, x1 - x0),
-    (r.height - pad * 2) / Math.max(1, y1 - y0),
-  );
-  view.x = (r.width - (x1 + x0) * view.k) / 2;
-  view.y = (r.height - (y1 + y0) * view.k) / 2;
-  applyView();
+  frame({ left: x0, right: x1, top: y0, bottom: y1 }, maxZoom);
 }
 
 function zoomAt(cx: number, cy: number, factor: number): void {
-  const k = Math.max(0.05, Math.min(3.5, view.k * factor));
-  view.x = cx - ((cx - view.x) / view.k) * k;
-  view.y = cy - ((cy - view.y) / view.k) * k;
-  view.k = k;
+  view = zoomView(view, cx, cy, factor, minZoom);
   applyView();
 }
 
@@ -327,11 +331,40 @@ function centerOf(): Point {
 
 button("+", "Zoom in", () => { const c = centerOf(); zoomAt(c.x, c.y, 1.3); });
 button("−", "Zoom out", () => { const c = centerOf(); zoomAt(c.x, c.y, 1 / 1.3); });
-button("Fit all", "Show the whole DAG", () => fit(matchingIds()));
+const fitAllBtn = button("Fit all", "Fit the entire DAG to the canvas without clearing filters", () => fit());
+const focusActiveBtn = button("Focus active", "Center active work in the selected goal, or the first active item in plan order", focusActive);
+fitAllBtn.disabled = focusActiveBtn.disabled = true;
 button("Focus live", "Focus active, verifying, verified, and ready items with neighbors", () => fit(focusIds(), 0.95));
 const subDagBtn = button("Sub-DAGs: On", "Toggle nested module sub-DAGs inside macro boxes", () => toggleSubDags());
 subDagBtn.classList.add("toggle-on");
 button("Reset", "Clear filters and search", () => resetFilters());
+
+function focusActive(): void {
+  const target = current && activeTarget(current.nodes, positions, selected, selectedSub?.id);
+  if (!target) return;
+  const card = cards.get(target.goal);
+  const box = positions.get(target.goal);
+  if (!card || !box) return;
+
+  // Anchor to the final world box, not the card's animated screen position during a relayout.
+  let left = box.x - box.w / 2, top = box.y - box.h / 2;
+  let width = box.w, height = box.h;
+  const task = target.task && card.querySelector<HTMLElement>(`.subnode[data-subid="${CSS.escape(target.task)}"]`);
+  if (task) {
+    // Walk only the task's local offsets, including the borders of its containing blocks.
+    // In compact mode no task box exists, so the visible goal represents its active work.
+    for (let child: HTMLElement = task; child !== card;) {
+      const parent = child.offsetParent;
+      if (!(parent instanceof HTMLElement)) return;
+      left += child.offsetLeft + parent.clientLeft;
+      top += child.offsetTop + parent.clientTop;
+      child = parent;
+    }
+    width = task.offsetWidth;
+    height = task.offsetHeight;
+  }
+  frame({ left, top, right: left + width, bottom: top + height });
+}
 
 function toggleSubDags(): void {
   showSubDags = !showSubDags;
@@ -1375,6 +1408,8 @@ function render(s: State): void {
       filledFrom.set(n.id, from);
     }
   }
+  fitAllBtn.disabled = positions.size === 0 || live.size === 0;
+  focusActiveBtn.disabled = !activeTarget(s.nodes, positions, null);
   if (lastLayout) drawBands(lastLayout, s);
   applyHighlightAndFilters();
 

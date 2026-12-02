@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
@@ -556,7 +557,7 @@ describe("browser client syntax check", () => {
     const ts = readFileSync(join(root, "src/client.ts"), "utf8");
     const js = stripTypeScriptTypes(ts);
     assert.ok(js.length > 5000);
-    // Validate syntax without executing DOM code.
-    assert.doesNotThrow(() => new Function(js));
+    // The page loads client.js as an ES module; check it without executing browser APIs.
+    execFileSync(process.execPath, ["--input-type=module", "--check"], { input: js });
   });
 });
